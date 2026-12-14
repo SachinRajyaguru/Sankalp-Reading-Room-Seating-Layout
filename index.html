@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sankalp Reading Room — Seat Manager</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <main class="app">
+    <header>
+      <h1 class="app__title">Sankalp Reading Room</h1>
+      <p class="app__hint">Click any chair to view, assign, or unassign a student</p>
+
+      <ul class="stats" aria-label="Seat summary" aria-live="polite">
+        <li class="stat"><span class="stat__label">Total</span> <strong id="statTotal">94</strong></li>
+        <li class="stat stat--vacant"><span class="stat__label">Vacant</span> <strong id="statVacant">94</strong></li>
+        <li class="stat"><span class="stat__label">Occupied</span> <strong id="statOccupied">0</strong></li>
+        <li class="stat"><span class="stat__label">Paid</span> <strong id="statPaid">0</strong></li>
+        <li class="stat stat--pending"><span class="stat__label">Pending</span> <strong id="statPending">0</strong></li>
+        <li class="stat"><span class="stat__label">Occupancy</span> <strong id="statOccupancy">0%</strong></li>
+      </ul>
+    </header>
+
+    <div class="floor" id="floor">
+      <div class="zone" id="zoneRoom1"></div>
+
+      <div class="zone" id="zoneStaircase">
+        <section class="staircase" aria-labelledby="staircase-title">
+          <h2 id="staircase-title">Staircase (સીડી)</h2>
+        </section>
+      </div>
+
+      <div class="zone" id="zoneRoom2Rear"></div>
+
+      <div class="zone" id="zoneCafeteria">
+        <div class="cafeteria" aria-hidden="true">Cafeteria (જમવાનું સ્થળ)</div>
+      </div>
+
+      <div class="zone" id="zoneWalkway">
+        <div class="walkway" aria-hidden="true">ચાલવા માટેનો મુખ્ય રસ્તો</div>
+      </div>
+
+      <div class="zone" id="zoneRoom2"></div>
+    </div>
+
+    <ul class="legend" aria-label="Legend">
+      <li class="legend__item"><span class="swatch swatch--vacant"></span> Vacant</li>
+      <li class="legend__item"><span class="swatch swatch--girl"></span> Girl (occupied)</li>
+      <li class="legend__item"><span class="swatch swatch--boy"></span> Boy (occupied)</li>
+      <li class="legend__item"><span class="swatch swatch--marker"></span> Chair side</li>
+      <li class="legend__item"><span class="swatch swatch--pending"></span> Fee pending</li>
+    </ul>
+    <noscript>
+      <p>This seat manager needs JavaScript enabled.</p>
+    </noscript>
+  </main>
+
+  <dialog class="modal" id="seatDialog" aria-labelledby="modalTitle">
+    <div class="modal__panel">
+      <div class="modal__head">
+        <div>
+          <h2 class="modal__title" id="modalTitle">Seat</h2>
+          <span class="badge" id="modalBadge" data-tone="vacant">Vacant</span>
+        </div>
+        <button type="button" class="icon-btn" id="closeIcon" aria-label="Close">&times;</button>
+      </div>
+
+      <form class="modal__form" id="seatForm">
+        <label class="field field--wide">
+          Student name
+          <input id="fName" name="name" type="text" required maxlength="60" autocomplete="off" placeholder="Full name">
+        </label>
+
+        <label class="field">
+          Mobile number
+          <input id="fMobile" name="mobile" type="tel" inputmode="tel" required pattern="[0-9+\s\-]{10,15}"
+            maxlength="15" autocomplete="off" placeholder="10-digit number"
+            title="Enter 10 to 15 digits (a leading + is allowed)">
+        </label>
+
+        <label class="field">
+          Joining date
+          <input id="fJoin" name="joinDate" type="date" required>
+        </label>
+
+        <label class="field">
+          Monthly fee (₹)
+          <input id="fFee" name="fee" type="number" required min="0" step="1" inputmode="numeric"
+            placeholder="e.g. 800">
+        </label>
+
+        <label class="field">
+          Payment status
+          <select id="fPaid" name="paid">
+            <option value="unpaid">Pending</option>
+            <option value="paid">Paid</option>
+          </select>
+        </label>
+
+        <div class="field field--wide" role="radiogroup" aria-labelledby="genderLabel">
+          <span id="genderLabel">Student is a</span>
+          <div class="choices">
+            <label class="choice"><input type="radio" name="gender" value="boy" required> Boy</label>
+            <label class="choice"><input type="radio" name="gender" value="girl" required> Girl</label>
+          </div>
+        </div>
+
+        <label class="field field--wide">
+          Notes
+          <textarea id="fNotes" name="notes" rows="3" maxlength="300"
+            placeholder="Shift timing, deposit, remarks…"></textarea>
+        </label>
+
+        <div class="modal__actions">
+          <button type="submit" class="btn btn--primary" id="saveBtn">Assign student</button>
+          <button type="button" class="btn" id="paidBtn" hidden>Mark paid</button>
+          <button type="button" class="btn" id="replaceBtn" hidden>Assign new student</button>
+          <button type="button" class="btn btn--danger" id="vacantBtn" hidden>Mark vacant</button>
+          <button type="button" class="btn btn--push" id="closeBtn">Close</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      /* ------------------------------------------------------------------
+         Floor plan definition (derived from the reference sheet / PDF).
+         Each "line" is one column (or row) of slots.
+           number  -> seat
+           null    -> empty slot (keeps alignment / preserves gaps)
+           BLOCKED -> blocked cell (red cell in the reference sheet)
+         side = where the orange chair marker sits on each seat.
+         gap  = spacing after this line (wide = two markers face each other).
+         ------------------------------------------------------------------ */
+      const BLOCKED = 'blocked';
+      const EXPECTED_SEATS = 94;
+      const STORAGE_KEY = 'sankalp-reading-room-seats-v1';
+
+      const range = (from, to) => {
+        const step = from <= to ? 1 : -1;
+        const out = [];
+        for (let n = from; n !== to + step; n += step) out.push(n);
+        return out;
+      };
+
+      const SECTIONS = [
+        {
+          id: 'room1-left',
+          zone: 'zoneRoom1',
+          title: 'Room 1 • Left Section (Seats 1–25)',
+          orientation: 'columns',
+          lines: [
+            { side: 'right', gap: 'wide-right', slots: range(9, 1) },
+            { side: 'left', gap: 'none', slots: [...range(17, 10), null] },
+            { side: 'right', gap: 'tight-left', slots: [...range(25, 18), null] },
+          ],
+        },
+        {
+          id: 'room2-rear',
+          zone: 'zoneRoom2Rear',
+          title: 'Room 2 • Rear Section (Seats 82–94)',
+          orientation: 'rows',
+          lines: [
+            { side: 'bottom', gap: 'tight-bottom', slots: [...range(89, 94), BLOCKED] },
+            { side: 'top', gap: 'tight-top', slots: range(88, 82) },
+          ],
+        },
+        {
+          id: 'room2',
+          zone: 'zoneRoom2',
+          title: 'Room 2 (J-Shape) • Middle & Right (Seats 26–81)',
+          orientation: 'columns',
+          lines: [
+            { side: 'left', gap: 'wide-left', slots: [...range(26, 33), BLOCKED, ...range(34, 38), null, ...range(39, 43)] },
+            { side: 'right', gap: 'tight-left', slots: [...range(44, 51), 52, ...range(53, 57), null, ...range(58, 62)] },
+            { side: 'left', gap: 'wide-left', slots: [...range(63, 81), BLOCKED] },
+          ],
+        },
+      ];
+
+
+      /* ------------------------------ State ------------------------------ */
+      const seatButtons = new Map();      // seat number -> <button>
+      let seats = {};                     // seat number -> student record (occupied only)
+      let activeSeat = null;
+      let reassigning = false;
+      let toastTimer = null;
+
+      /* ----------------------------- DOM refs ---------------------------- */
+      const $ = (id) => document.getElementById(id);
+      const dialog = $('seatDialog');
+      const form = $('seatForm');
+      const fields = {
+        name: $('fName'),
+        mobile: $('fMobile'),
+        joinDate: $('fJoin'),
+        fee: $('fFee'),
+        paid: $('fPaid'),
+        notes: $('fNotes'),
+      };
+      const ui = {
+        title: $('modalTitle'),
+        badge: $('modalBadge'),
+        save: $('saveBtn'),
+        paid: $('paidBtn'),
+        replace: $('replaceBtn'),
+        vacant: $('vacantBtn'),
+        toast: $('toast'),
+      };
+
+      /* ---------------------------- DOM builders ------------------------- */
+      function h(tag, props = {}, ...children) {
+        const el = document.createElement(tag);
+        for (const [key, value] of Object.entries(props)) {
+          if (value == null) continue;
+          if (key === 'class') el.className = value;
+          else if (key === 'text') el.textContent = value;
+          else el.setAttribute(key, value);
+        }
+        el.append(...children);
+        return el;
+      }
+
+      function createSeat(number, side) {
+        if (seatButtons.has(number)) console.error(`Duplicate seat in layout: ${number}`);
+        const button = h('button', {
+          type: 'button',
+          class: 'seat',
+          'data-seat': number,
+          'data-side': side,
+          'data-state': 'vacant',
+          text: number,
+        });
+        seatButtons.set(number, button);
+        return button;
+      }
+
+      function createSlot(slot, side) {
+        if (slot === null) return h('div', { class: 'slot', 'aria-hidden': 'true' });
+        if (slot === null) return h('div', { class: 'slot', 'aria-hidden': 'true' });
+        if (slot === BLOCKED) {
+          return h('div', { class: 'slot slot--blocked', 'aria-hidden': 'true', title: 'Blocked — no seat' });
+        }
+        return createSeat(slot, side);
+      }
+
+      function createSection(section) {
+        const titleId = `${section.id}-title`;
+        const layout = h('div', { class: `layout layout--${section.orientation}` });
+
+        for (const line of section.lines) {
+          const lineEl = h('div', { class: 'line', 'data-gap': line.gap });
+          for (const slot of line.slots) lineEl.append(createSlot(slot, line.side));
+          layout.append(lineEl);
+        }
+
+        return h(
+          'section',
+          { class: 'room room--stacked', 'aria-labelledby': titleId },
+          h('h2', { class: 'room__title', id: titleId, text: section.title }),
+          layout
+        );
+      }
+
+      function buildFloor() {
+        for (const section of SECTIONS) $(section.zone).append(createSection(section));
+
+        const missing = range(1, EXPECTED_SEATS).filter((n) => !seatButtons.has(n));
+        if (seatButtons.size !== EXPECTED_SEATS || missing.length) {
+          console.error(`Layout check failed: ${seatButtons.size} seats, missing [${missing.join(', ')}]`);
+        }
+      }
+
+      /* ----------------------------- Persistence ------------------------- */
+      function loadSeats() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+          const clean = {};
+          for (const [key, rec] of Object.entries(parsed || {})) {
+            if (seatButtons.has(Number(key)) && rec && typeof rec.name === 'string') clean[key] = rec;
+          }
+          return clean;
+        } catch {
+          return {};
+        }
+      }
+
+      function saveSeats() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(seats));
+        } catch {
+          showToast('Could not save in this browser. Changes last until you close the page.');
+        }
+      }
+
+      /* ------------------------------ Rendering -------------------------- */
+      function renderSeat(number) {
+        const button = seatButtons.get(number);
+        const rec = seats[number];
+        if (!rec) {
+          button.dataset.state = 'vacant';
+          button.removeAttribute('data-paid');
+          button.removeAttribute('title');
+          button.setAttribute('aria-label', `Seat ${number}, vacant`);
+          return;
+        }
+        button.dataset.state = rec.gender === 'girl' ? 'girl' : 'boy';
+        button.dataset.paid = String(rec.paid);
+        button.title = rec.name;
+        button.setAttribute(
+          'aria-label',
+          `Seat ${number}, occupied by ${rec.name}, fee ${rec.paid ? 'paid' : 'pending'}`
+        );
+      }
+
+      function renderAllSeats() {
+        for (const number of seatButtons.keys()) renderSeat(number);
+      }
+
+      function renderDashboard() {
+        const total = seatButtons.size;
+        const records = Object.values(seats);
+        const occupied = records.length;
+        const paid = records.filter((r) => r.paid).length;
+        const occupancy = total ? (occupied / total) * 100 : 0;
+
+        $('statTotal').textContent = total;
+        $('statVacant').textContent = total - occupied;
+        $('statOccupied').textContent = occupied;
+        $('statPaid').textContent = paid;
+        $('statPending').textContent = occupied - paid;
+        $('statOccupancy').textContent = `${Number(occupancy.toFixed(1))}%`;
+      }
+
+      function refresh(number) {
+        renderSeat(number);
+        renderDashboard();
+        saveSeats();
+      }
+
+      function showToast(message) {
+        ui.toast.textContent = message;
+        ui.toast.dataset.show = 'true';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { ui.toast.dataset.show = 'false'; }, 2600);
+      }
+
+      /* -------------------------------- Modal ---------------------------- */
+      const todayISO = () => new Date().toLocaleDateString('en-CA');
+
+      function fillForm(rec) {
+        fields.name.value = rec ? rec.name : '';
+        fields.mobile.value = rec ? rec.mobile : '';
+        fields.joinDate.value = rec ? rec.joinDate : todayISO();
+        fields.fee.value = rec ? rec.fee : '';
+        fields.paid.value = rec && rec.paid ? 'paid' : 'unpaid';
+        fields.notes.value = rec ? rec.notes : '';
+        for (const radio of form.elements.gender) radio.checked = !!rec && radio.value === rec.gender;
+      }
+
+      function readForm() {
+        return {
+          name: fields.name.value.trim(),
+          mobile: fields.mobile.value.trim(),
+          joinDate: fields.joinDate.value,
+          fee: Number(fields.fee.value),
+          paid: fields.paid.value === 'paid',
+          gender: form.elements.gender.value,
+          notes: fields.notes.value.trim(),
+        };
+      }
+
+      function syncModalChrome() {
+        const rec = seats[activeSeat];
+        const existing = !!rec && !reassigning;
+
+        ui.title.textContent = reassigning ? `Seat ${activeSeat} — new student` : `Seat ${activeSeat}`;
+        ui.save.textContent = existing ? 'Update details' : 'Assign student';
+        ui.paid.hidden = !existing;
+        ui.replace.hidden = !existing;
+        ui.vacant.hidden = !existing;
+
+        if (!rec) {
+          ui.badge.textContent = 'Vacant';
+          ui.badge.dataset.tone = 'vacant';
+        } else {
+          ui.badge.textContent = `Occupied · ${rec.paid ? 'Paid' : 'Fee pending'}`;
+          ui.badge.dataset.tone = rec.paid ? 'paid' : 'pending';
+          ui.paid.textContent = rec.paid ? 'Mark unpaid' : 'Mark paid';
+        }
+      }
+
+      function openSeat(number) {
+        activeSeat = number;
+        reassigning = false;
+        fillForm(seats[number]);
+        syncModalChrome();
+        dialog.showModal();
+        fields.name.focus();
+      }
+
+      function closeModal() {
+        if (dialog.open) dialog.close();
+      }
+
+      function handleSubmit(event) {
+        event.preventDefault();
+        if (activeSeat === null) return;
+        const number = activeSeat;
+        const isUpdate = !!seats[number] && !reassigning;   // reassigning was already confirmed
+
+        seats[number] = readForm();
+        refresh(number);
+        showToast(isUpdate ? `Seat ${number} updated.` : `Seat ${number} assigned to ${seats[number].name}.`);
+        closeModal();
+      }
+
+      function togglePaid() {
+        const rec = seats[activeSeat];
+        if (!rec) return;
+        rec.paid = !rec.paid;
+        fields.paid.value = rec.paid ? 'paid' : 'unpaid';
+        refresh(activeSeat);
+        syncModalChrome();
+        showToast(`Seat ${activeSeat} marked ${rec.paid ? 'paid' : 'unpaid'}.`);
+      }
+
+      function startReassign() {
+        const rec = seats[activeSeat];
+        if (!rec) return;
+        const ok = window.confirm(
+          `Seat ${activeSeat} is occupied by ${rec.name}.\n\nAssign a new student and replace these details?`
+        );
+        if (!ok) return;
+        reassigning = true;
+        fillForm(null);
+        syncModalChrome();
+        fields.name.focus();
+      }
+
+      function markVacant() {
+        const rec = seats[activeSeat];
+        if (!rec) return;
+        const ok = window.confirm(`Mark seat ${activeSeat} vacant? ${rec.name}'s details will be removed.`);
+        if (!ok) return;
+        const number = activeSeat;
+        delete seats[number];
+        refresh(number);
+        showToast(`Seat ${number} is now vacant.`);
+        closeModal();
+      }
+
+      /* -------------------------------- Events --------------------------- */
+      function bindEvents() {
+        $('floor').addEventListener('click', (event) => {
+          const button = event.target.closest('.seat');
+          if (button) openSeat(Number(button.dataset.seat));
+        });
+
+        form.addEventListener('submit', handleSubmit);
+        ui.paid.addEventListener('click', togglePaid);
+        ui.replace.addEventListener('click', startReassign);
+        ui.vacant.addEventListener('click', markVacant);
+        $('closeBtn').addEventListener('click', closeModal);
+        $('closeIcon').addEventListener('click', closeModal);
+
+        // Keep the status dropdown and the stored value in step for occupied seats.
+        // Backdrop click closes the dialog (the panel fills the dialog, so only the backdrop hits it).
+        dialog.addEventListener('click', (event) => { if (event.target === dialog) closeModal(); });
+        dialog.addEventListener('close', () => { activeSeat = null; reassigning = false; });
+      }
+
+      /* --------------------------------- Init ---------------------------- */
+      buildFloor();
+      seats = loadSeats();
+      renderAllSeats();
+      renderDashboard();
+      bindEvents();
+    })();
+  </script>
+</body>
+
+</html>
